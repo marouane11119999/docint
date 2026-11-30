@@ -1,0 +1,94 @@
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# ---------------------------------------------------------------------------
+# Virtual environments and tooling
+# ---------------------------------------------------------------------------
+# .venv is managed by uv and must never be committed.
+.venv/
+venv/
+env/
+ENV/
+
+# uv.lock and .python-version are intentionally tracked.
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pyright/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# ---------------------------------------------------------------------------
+# Models and downloaded data
+# ---------------------------------------------------------------------------
+# Local OpenVINO IR / Hugging Face weights (can be many GB).
+/impl/models/
+/models/
+ov_model/
+*.gguf
+
+# ExtractBench data is kept outside this repo; ignore local copies/caches.
+/data/
+/impl/data/
+/impl/notebooks/cache/
+hf_cache/
+.cache/
+
+# ---------------------------------------------------------------------------
+# Experiment outputs
+# ---------------------------------------------------------------------------
+# Predictions, metrics, reports and profiling output.
+/results/
+/impl/results/
+/outputs/
+/impl/outputs/
+/runs/
+/impl/runs/
+*.tmp
+*.prof
+
+# ---------------------------------------------------------------------------
+# Notebooks / marimo
+# ---------------------------------------------------------------------------
+.ipynb_checkpoints/
+__marimo__/
+
+# ---------------------------------------------------------------------------
+# Logs
+# ---------------------------------------------------------------------------
+*.log
+logs/
+
+# ---------------------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ---------------------------------------------------------------------------
+# Local configuration and secrets
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
