@@ -33,6 +33,10 @@ def parse_args():
 
 
 def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     args = parse_args()
     
     # 1. Load the split to run
@@ -62,7 +66,8 @@ def main():
     domains = [RaplPackageDomain(0), RaplUncoreDomain(0)]
     # --- Measurement loop ---
 
-    for doc in docs:
+    for index, doc in enumerate(docs, start=1):
+        logger.info("Starting document %d/%d: %s", index, len(docs), doc["id"])
         with EnergyContext(
             handler=energy_csv,
             domains=domains,
@@ -78,6 +83,7 @@ def main():
             save_prediction(args.output_dir, doc['id'], pred)
             if args.metrics:
                 save_metrics(args.output_dir, doc['id'], metrics)
+        logger.info("Completed document %d/%d: %s", index, len(docs), doc["id"])
 
     energy_csv.save_data()
 
