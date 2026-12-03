@@ -31,7 +31,7 @@ def load_split(split: str, limit: int, data_root: str = "./data"):
     
     items = []
     for ex in ds:
-        pdf_path = "../ExtractBench/" / Path(data_root).expanduser()  / f"{ex['id']}.pdf"
+        pdf_path = Path("../ExtractBench/")/  f"{ex['id']}.pdf"
         if not pdf_path.exists():
             raise FileNotFoundError(
                 f"PDF not found: {pdf_path}. "
