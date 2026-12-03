@@ -11,5 +11,6 @@ dependencies = [
     "openvino-genai>=2026.4.1.0",
     "pandas>=3.1.1",
     "pillow>=13.0.0",
+    "pyjoules>=0.5.1",
     "pymupdf>=2.2",
 ]

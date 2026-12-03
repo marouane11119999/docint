@@ -1,5 +1,6 @@
 import argparse
 import logging
+from pathlib import Path
 
 from .utils.utils import (
     load_split,
@@ -51,18 +52,34 @@ def main():
                          max_new_tokens=16)  # WARMUP
         print(f"Warmup done ({args.warmup} run(s))")
     
+    from pyJoules.device.rapl_device import RaplPackageDomain, RaplUncoreDomain
+    from pyJoules.energy_meter import EnergyContext
+    from pyJoules.handler.csv_handler import CSVHandler
+
+    output_dir = Path(args.output_dir).expanduser()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    energy_csv = CSVHandler(str(output_dir / "energy.csv"))
+    domains = [RaplPackageDomain(0), RaplUncoreDomain(0)]
     # --- Measurement loop ---
+
     for doc in docs:
-        schema = doc['schema']
-        images = pdf_to_images(doc['pdf_path'])
-        pred, metrics = pipe.extract(
-            images=images,
-            schema_prompt=build_prompt(schema),
-            max_new_tokens=args.max_new_tokens,
-        )
-        save_prediction(args.output_dir, doc['id'], pred)
-        if args.metrics:
-            save_metrics(args.output_dir, doc['id'], metrics)
+        with EnergyContext(
+            handler=energy_csv,
+            domains=domains,
+            start_tag=doc["id"],
+        ):
+            schema = doc['schema']
+            images = pdf_to_images(doc['pdf_path'])
+            pred, metrics = pipe.extract(
+                images=images,
+                schema_prompt=build_prompt(schema),
+                max_new_tokens=args.max_new_tokens,
+            )
+            save_prediction(args.output_dir, doc['id'], pred)
+            if args.metrics:
+                save_metrics(args.output_dir, doc['id'], metrics)
+
+    energy_csv.save_data()
 
 if __name__ == "__main__":
     main()
