@@ -20,27 +20,43 @@ def _():
     import sys
     import marimo as mo
     sys.path.insert(0, "/home/marouane/Uni/thesis/work/docint/impl")
-    from utils.utils import load_split,pdf_to_images
+    from utils.utils import load_split
 
-    return load_split, mo, pdf_to_images
+    return (load_split,)
 
 
 @app.cell
-def _(load_split, mo, pdf_to_images):
+def _(load_split):
     docs = load_split('short',10)
-    output = []
 
-    for doc in docs:
-        output.append(mo.md(f"## Document: {doc['id']}"))
-        output.append(mo.md(f"Schema available: {doc['schema'] is not None}"))
+    return (docs,)
 
-        images = pdf_to_images(doc['pdf_path'])
 
-        for i, img in enumerate(images):
-            output.append(mo.md(f"### Page {i + 1}"))
-            output.append(mo.image(img, width=700))
+@app.cell
+def _(docs):
+    import fitz
+    from PIL import Image
+    def pdf_to_images(pdf_path, dpi=170):
+        images = []
 
-    mo.vstack(output)
+        with fitz.open(pdf_path) as doc:
+            for page in doc:
+                pix = page.get_pixmap(
+                    dpi=dpi,
+                    colorspace=fitz.csRGB,
+                    alpha=False
+                )
+                image = pix.pil_image()
+                images.append(image)
+        return images
+    
+    images = pdf_to_images(docs[0]['pdf_path'])
+    return (images,)
+
+
+@app.cell
+def _(images):
+    images
 
 
 if __name__ == "__main__":
