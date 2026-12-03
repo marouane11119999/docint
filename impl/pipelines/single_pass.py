@@ -8,7 +8,7 @@ class SinglePassPipeline:
         self.pipe = ov_genai.VLMPipeline(model_path, device)
         
     def extract(self, images, schema_prompt: str, max_new_tokens: int  = 1024):
-        tensors = [ov.Tensor(np.array(img)[None]) for img in images]
+        tensors = [ov.Tensor(np.array(img)[None]) for img in images] # add batch dimension
         result = self.pipe.generate(schema_prompt,
                                     images=tensors,
                                     max_new_tokens=max_new_tokens)

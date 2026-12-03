@@ -23,6 +23,11 @@ def parse_args():
     p.add_argument("--warmup", type=int, default=1, help="Warmup runs before measurement")
     p.add_argument("--output-dir", required=True)
     p.add_argument("--metrics", action="store_true", help="Save per-document performance metrics")
+    p.add_argument(
+        "--data-root",
+        default="thesis/ExtractBench/data/",
+        help="Directory containing the ExtractBench PDFs",
+    )
     return p.parse_args()
 
 
@@ -30,7 +35,7 @@ def main():
     args = parse_args()
     
     # 1. Load the split to run
-    docs = load_split(args.split, limit=args.limit, data_root='~/Uni/thesis/ExtractBench/data/')
+    docs = load_split(args.split, limit=args.limit, data_root=args.data_root)
     
     # 2. instantiate pipeline
     if args.category == 'single_pass':
@@ -38,13 +43,13 @@ def main():
     else:
         pass # implement ocr + llm pipeline here
     
-    #if args.warmup > 0:
-    #    dummy_prompt = "Return an empty JSON object: {}"
-    #    for _ in range(args.warmup):
-    #        pipe.extract(image_path=docs[0].image_paths[0],
-    #                     schema_prompt=dummy_prompt,
-    #                     max_new_tokens=16)  # tiny, just to warm the graph
-    #    print(f"Warmup done ({args.warmup} run(s))")
+    if args.warmup > 0:
+        dummy_prompt = "Return an empty JSON object: {}"
+        for _ in range(args.warmup):
+            pipe.extract(images=pdf_to_images(docs[0]['pdf_path']),
+                         schema_prompt=dummy_prompt,
+                         max_new_tokens=16)  # WARMUP
+        print(f"Warmup done ({args.warmup} run(s))")
     
     # --- Measurement loop ---
     for doc in docs:

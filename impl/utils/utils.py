@@ -5,27 +5,33 @@ from datasets import load_dataset
 from pathlib import Path
 from PIL import Image
 
+
 def pdf_to_images(pdf_path, dpi=170):
     images = []
+
     with fitz.open(pdf_path) as doc:
         for page in doc:
-            pix = page.get_pixmap(dpi=dpi, alpha=False)
-            png_bytes = pix.tobytes("png")
-            images.append(png_bytes)  
-    return  [
-        Image.open(io.BytesIO(img)).convert("RGB")
-        for img in images
-    ]
+            pix = page.get_pixmap(
+                dpi=dpi,
+                colorspace=fitz.csRGB,
+                alpha=False
+            ) # convert to RGB, no alpha channel
+
+            image = pix.pil_image()
+            images.append(image)
+
+    return images
 
 def load_split(split: str, limit: int, data_root: str = "./data"):
     ds = load_dataset("llamaindex/ExtractBench", split=split)
     if limit:
         ds = ds.select(range(min(limit, len(ds))))
+    if len(ds) == 0:
+        raise ValueError(f"Split '{split}' is empty. Check the limit or the split name.")
     
     items = []
     for ex in ds:
         pdf_path = "../../../../ExtractBench/" / Path(data_root).expanduser()  / f"{ex['id']}.pdf"
-        print(pdf_path)
         if not pdf_path.exists():
             raise FileNotFoundError(
                 f"PDF not found: {pdf_path}. "
