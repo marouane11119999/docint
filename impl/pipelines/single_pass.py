@@ -1,17 +1,24 @@
 import openvino as ov
 import openvino_genai as ov_genai
 import numpy as np
+import logging
 from PIL import Image
+
+
+logger = logging.getLogger(__name__)
 
 class SinglePassPipeline:
     def __init__(self, model_path: str, device: str="GPU"):
         self.pipe = ov_genai.VLMPipeline(model_path, device)
-        
+        logger.info(f"SinglePassPipeline initialized with model: {model_path}, device: {device}")
+
     def extract(self, images, schema_prompt: str, max_new_tokens: int  = 1024):
         tensors = [ov.Tensor(np.array(img)[None]) for img in images] # add batch dimension
+        logger.info(f"Extracting from {len(tensors)} images")
         result = self.pipe.generate(schema_prompt,
                                     images=tensors,
                                     max_new_tokens=max_new_tokens)
+        logger.info(f"Extraction complete.")
         m = result.perf_metrics
         metrics = {
             "ttft_ms": m.get_ttft().mean,
