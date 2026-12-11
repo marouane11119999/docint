@@ -1,5 +1,7 @@
 import argparse
 import logging
+import time
+
 from pathlib import Path
 
 from .utils.utils import (
@@ -33,6 +35,8 @@ def parse_args():
 
 
 def main():
+    start = time.time()
+
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -86,7 +90,9 @@ def main():
         logger.info("Completed document %d/%d: %s", index, len(docs), doc["id"])
 
     energy_csv.save_data()
-
+    end = time.time()
+    logger.info(f"Total time: {end - start:.2f} seconds")
+    
 if __name__ == "__main__":
     main()
 
