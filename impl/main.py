@@ -258,8 +258,8 @@ def main():
                         args.generation_timeout_seconds,
                         doc["id"],
                     )
-                    save_error(args.output_dir, doc["id"], error)
-                    logger.warning("%s for document %s; skipping it.", error, doc["id"])
+                    save_error(args.output_dir, doc["id"], "time out")
+                    
                     _stop_single_pass_worker(
                         worker, worker_connection, terminate=True
                     )
