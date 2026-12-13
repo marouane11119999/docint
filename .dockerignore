@@ -1,0 +1,14 @@
+# Keep large/generated files out of the Docker build context.
+.git
+.gitignore
+**/__pycache__
+*.py[cod]
+impl/.venv
+impl/models
+impl/notebooks/cache
+impl/notebooks/__marimo__
+results
+outputs
+runs
+*.log
+.env

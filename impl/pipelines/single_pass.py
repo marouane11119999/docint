@@ -9,7 +9,13 @@ logger = logging.getLogger(__name__)
 
 class SinglePassPipeline:
     def __init__(self, model_path: str, device: str="GPU"):
-        self.pipe = ov_genai.VLMPipeline(model_path, device)
+        # TODO: change this to argparse argument
+        ov_config = {
+            "GPU_ENABLE_LARGE_ALLOCATIONS": "YES",
+            "CACHE_DIR": "ov_cache",
+            "PERFORMANCE_HINT": "LATENCY",
+        }
+        self.pipe = ov_genai.VLMPipeline(model_path, device, **ov_config)
         logger.info(f"SinglePassPipeline initialized with model: {model_path}, device: {device}")
 
     def extract(self, images, schema_prompt: str, max_new_tokens: int  = 1024):
@@ -17,7 +23,8 @@ class SinglePassPipeline:
         logger.info(f"Extracting from {len(tensors)} images")
         result = self.pipe.generate(schema_prompt,
                                     images=tensors,
-                                    max_new_tokens=max_new_tokens)
+                                    max_new_tokens=max_new_tokens,
+                                    )
         logger.info(f"Extraction complete.")
         m = result.perf_metrics
         metrics = {

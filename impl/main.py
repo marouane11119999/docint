@@ -3,6 +3,7 @@ import logging
 import multiprocessing as mp
 import time
 import traceback
+import csv
 
 from pathlib import Path
 
@@ -18,7 +19,13 @@ logger = logging.getLogger(__name__)
 
 
 def _single_pass_worker(connection, model_path, device, warmup, warmup_pdf_path):
+    '''
+    Worker function for the single-pass pipeline. 
+    This function runs in a separate process and handles 
+    the extraction of information from documents using the SinglePassPipeline.
+    '''
     try:
+        # Initialize the SinglePassPipeline with the provided model path and device
         pipe = SinglePassPipeline(model_path, device)
         if warmup > 0:
             dummy_prompt = "Return an empty JSON object: {}"
@@ -28,8 +35,10 @@ def _single_pass_worker(connection, model_path, device, warmup, warmup_pdf_path)
                     schema_prompt=dummy_prompt,
                     max_new_tokens=16,
                 )
+        # Signal that the worker is ready to receive requests after warmup
         connection.send(("ready",))
     except Exception:
+        # if init fails, send the error back to the parent process and close the connection
         connection.send(("error", traceback.format_exc()))
         connection.close()
         return
@@ -37,29 +46,33 @@ def _single_pass_worker(connection, model_path, device, warmup, warmup_pdf_path)
     try:
         while True:
             request = connection.recv()
-            if request is None:
+            if request is None: # we stop the worker by sending None
                 break
 
             images, schema_prompt, max_new_tokens = request
-            connection.send(("started",))
+            connection.send(("started",)) # signal that we started processing the request
             try:
                 prediction, metrics = pipe.extract(
                     images=images,
                     schema_prompt=schema_prompt,
                     max_new_tokens=max_new_tokens,
                 )
-            except Exception:
+            except Exception: # if extraction fails, send the error back to the parent process
                 connection.send(("error", traceback.format_exc()))
                 return
 
             connection.send(("ok", prediction, metrics))
-    except EOFError:
+    except EOFError: # the parent process closed the connection, we exit the worker
         pass
     finally:
         connection.close()
 
 
 def _start_single_pass_worker(args, warmup=0, warmup_pdf_path=None):
+    '''
+    this function manages the lifecycle of the single pass worker process
+    starts the worker, waits for it to be ready, and returns the process and connection
+    '''
     context = mp.get_context("spawn")
     parent_connection, child_connection = context.Pipe()
     process = context.Process(
@@ -74,37 +87,42 @@ def _start_single_pass_worker(args, warmup=0, warmup_pdf_path=None):
     )
     try:
         process.start()
-    except Exception:
+    # if starting fails, close the connections and re-raise the exception
+    # because the child process may not have started and thus may not have closed its end of the pipe
+    except Exception: 
         parent_connection.close()
         child_connection.close()
         raise
-    child_connection.close()
+    child_connection.close() # close the child connection in the parent process
 
+    # check every 0.1 is ready whether a message is received from the child process 
+    # or if the child process has exited, the child should send either a "ready" or "error" message
     while process.is_alive() and not parent_connection.poll(0.1):
-        pass
-
+        pass # if the process is still alive and no message is received, we keep waiting
+    
+    # if a message is not received and the child process has exited, the child process has likely failed so raise error 
     if not parent_connection.poll():
         exit_code = process.exitcode
-        parent_connection.close()
+        parent_connection.close() # close the parent connection before raising the error to avoid resource leaks
         raise RuntimeError(
             f"Single-pass worker exited during startup (exit code {exit_code})."
         )
 
-    message = parent_connection.recv()
+    message = parent_connection.recv() # if a message is received, we check if it is "ready" or "error"
     if message[0] != "ready":
-        _stop_single_pass_worker(process, parent_connection, terminate=True)
+        _stop_single_pass_worker(process, parent_connection, terminate=True) # terminate the worker if it failed to start
         raise RuntimeError(f"Single-pass worker failed to start:\n{message[1]}")
 
-    return process, parent_connection
+    return process, parent_connection # return the process and the parent connection to the caller for further communication with the worker
 
 
 def _wait_for_worker(process, connection, timeout_seconds):
-    deadline = time.monotonic() + timeout_seconds
+    deadline = time.monotonic() + timeout_seconds # calculate the deadline for the timeout 
     while True:
-        remaining = deadline - time.monotonic()
-        if connection.poll(max(0, min(remaining, 0.1))):
-            return connection.recv()
-        if not process.is_alive():
+        remaining = deadline - time.monotonic() # calculate the remaining time until the deadline
+        if connection.poll(max(0, min(remaining, 0.1))): # check if there is a message from the worker within the remaining time or 0.1 seconds, whichever is smaller
+            return connection.recv() # if a message is received, return it to the caller
+        if not process.is_alive(): # if the worker process has exited, raise an error to indicate that the worker has failed
             raise RuntimeError(
                 f"Single-pass worker exited during generation "
                 f"(exit code {process.exitcode})."
@@ -143,7 +161,7 @@ def parse_args():
     p.add_argument(
         "--generation-timeout-seconds",
         type=int,
-        default=600,
+        default=300,
         help="Skip a document if generation exceeds this many seconds",
     )
     p.add_argument("--limit", type=int, default=None, help="Process only first N docs")
@@ -156,6 +174,16 @@ def parse_args():
         help="Directory containing the ExtractBench PDFs",
     )
     return p.parse_args()
+
+def save_error(output_dir, doc_id, error):
+    error_path = Path(output_dir) / "errors.csv"
+    write_header = not error_path.exists()
+
+    with error_path.open("a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["document_id", "error"])
+        if write_header:
+            writer.writeheader()
+        writer.writerow({"document_id": doc_id, "error": error})
 
 
 def main():
@@ -181,6 +209,7 @@ def main():
     output_dir = Path(args.output_dir).expanduser()
     output_dir.mkdir(parents=True, exist_ok=True)
     energy_csv = CSVHandler(str(output_dir / "energy.csv"))
+    # package for CPU and uncore for GPU
     domains = [RaplPackageDomain(0), RaplUncoreDomain(0)]
     # --- Measurement loop ---
 
@@ -194,7 +223,7 @@ def main():
 
     try:
         for index, doc in enumerate(docs, start=1):
-            if worker is None:
+            if worker is None: 
                 worker, worker_connection = _start_single_pass_worker(args)
 
             logger.info("Starting document %d/%d: %s", index, len(docs), doc["id"])
@@ -211,7 +240,7 @@ def main():
                     worker,
                     worker_connection,
                     args.generation_timeout_seconds,
-                )
+                ) # wait for the worker to start processing the request, if it takes too long, we will skip this document
                 response = (
                     _wait_for_worker(
                         worker,
@@ -220,7 +249,7 @@ def main():
                     )
                     if started is not None and started[0] == "started"
                     else started
-                )
+                ) # wait for the worker to finish processing the request, if it takes too long, we will skip this document
 
                 if response is None:
                     logger.warning(
@@ -229,6 +258,8 @@ def main():
                         args.generation_timeout_seconds,
                         doc["id"],
                     )
+                    save_error(args.output_dir, doc["id"], error)
+                    logger.warning("%s for document %s; skipping it.", error, doc["id"])
                     _stop_single_pass_worker(
                         worker, worker_connection, terminate=True
                     )
@@ -237,9 +268,13 @@ def main():
                     continue
 
                 if response[0] != "ok":
-                    raise RuntimeError(
-                        f"Generation failed for document {doc['id']}:\n{response[1]}"
-                    )
+                    save_error(args.output_dir, doc["id"], response[1])
+                    logger.error("Generation failed for document %s: %s", doc["id"], response[1])
+
+                    _stop_single_pass_worker(worker, worker_connection)
+                    worker = None
+                    worker_connection = None
+                    continue
 
                 _, prediction, metrics = response
                 save_prediction(args.output_dir, doc["id"], prediction)
