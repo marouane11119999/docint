@@ -117,18 +117,30 @@ def _start_single_pass_worker(args, warmup=0, warmup_pdf_path=None):
 
 
 def _wait_for_worker(process, connection, timeout_seconds):
-    deadline = time.monotonic() + timeout_seconds # calculate the deadline for the timeout 
+    deadline = time.monotonic() + timeout_seconds
+
     while True:
-        remaining = deadline - time.monotonic() # calculate the remaining time until the deadline
-        if connection.poll(max(0, min(remaining, 0.1))): # check if there is a message from the worker within the remaining time or 0.1 seconds, whichever is smaller
-            return connection.recv() # if a message is received, return it to the caller
-        if not process.is_alive(): # if the worker process has exited, raise an error to indicate that the worker has failed
+        remaining = deadline - time.monotonic()
+
+        try:
+            if connection.poll(max(0, min(remaining, 0.1))):
+                return connection.recv()
+        except EOFError:
             raise RuntimeError(
-                f"Single-pass worker exited during generation "
-                f"(exit code {process.exitcode})."
+                f"Worker connection closed unexpectedly "
+                f"(exit code {process.exitcode}). "
+                "The worker may have been killed, for example due to OOM."
             )
+
+        if not process.is_alive():
+            raise RuntimeError(
+                f"Worker exited unexpectedly (exit code {process.exitcode}). "
+                "An exit code of -9 commonly means it was killed by the OS."
+            )
+
         if remaining <= 0:
             return None
+
 
 
 def _stop_single_pass_worker(process, connection, terminate=False):
@@ -232,24 +244,34 @@ def main():
                 domains=domains,
                 start_tag=doc["id"],
             ):
-                images = pdf_to_images(doc["pdf_path"])
-                worker_connection.send(
-                    (images, build_prompt(doc["schema"]), args.max_new_tokens)
-                )
-                started = _wait_for_worker(
-                    worker,
-                    worker_connection,
-                    args.generation_timeout_seconds,
-                ) # wait for the worker to start processing the request, if it takes too long, we will skip this document
-                response = (
-                    _wait_for_worker(
-                        worker,
-                        worker_connection,
-                        args.generation_timeout_seconds,
+                try:
+                    images = pdf_to_images(doc["pdf_path"])
+                    worker_connection.send(
+                        (images, build_prompt(doc["schema"]), args.max_new_tokens)
                     )
-                    if started is not None and started[0] == "started"
-                    else started
-                ) # wait for the worker to finish processing the request, if it takes too long, we will skip this document
+
+                    started = _wait_for_worker(
+                        worker, worker_connection, args.generation_timeout_seconds
+                    )
+
+                    response = (
+                        _wait_for_worker(
+                            worker, worker_connection, args.generation_timeout_seconds
+                        )
+                        if started is not None and started[0] == "started"
+                        else started
+                    )
+
+                except (RuntimeError, EOFError, BrokenPipeError, OSError) as exc:
+                    error = str(exc)
+                    logger.exception("Worker failed for document %s", doc["id"])
+                    save_error(args.output_dir, doc["id"], error)
+
+                    _stop_single_pass_worker(worker, worker_connection, terminate=True)
+                    worker = None
+                    worker_connection = None
+                    continue
+
 
                 if response is None:
                     logger.warning(
