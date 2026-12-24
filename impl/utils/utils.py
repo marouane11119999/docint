@@ -6,18 +6,30 @@ from pathlib import Path
 from PIL import Image
 
 
-def pdf_to_images(pdf_path, dpi=170):
+def pdf_to_images(pdf_path, target_longest_image_dim=1024):
     images = []
 
     with fitz.open(pdf_path) as doc:
         for page in doc:
+
+            # Get PDF page dimensions in points
+            width = page.rect.width
+            height = page.rect.height
+
+            # Calculate scaling factor
+            longest_dim = max(width, height)
+            scale = target_longest_image_dim / longest_dim
+
+            # Render page at the calculated scale
             pix = page.get_pixmap(
-                dpi=dpi,
+                matrix=fitz.Matrix(scale, scale),
                 colorspace=fitz.csRGB,
                 alpha=False
-            ) # convert to RGB, no alpha channel
+            )
 
+            # Convert to PIL image
             image = pix.pil_image()
+
             images.append(image)
 
     return images
