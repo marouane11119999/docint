@@ -69,11 +69,7 @@ def build_prompt(schema: dict) -> str:
         do not return an empty list when rows are present.
         """
 
-    schema_json = json.dumps(
-        schema,
-        indent=2,
-        ensure_ascii=False
-    )
+    schema_json = json.dumps(schema, separators=(",", ":"))
 
     user_prompt = f"""
         Extract every field from the attached document

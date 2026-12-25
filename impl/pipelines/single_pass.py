@@ -10,15 +10,25 @@ logger = logging.getLogger(__name__)
 class SinglePassPipeline:
     def __init__(self, model_path: str, device: str="GPU"):
         # TODO: change this to argparse argument
-        ov_config = {
-            "GPU_ENABLE_LARGE_ALLOCATIONS": "YES",
-            "CACHE_DIR": "ov_cache",
-            "PERFORMANCE_HINT": "LATENCY",
+        if device == "GPU":
+             ov_config = {
+              "CACHE_DIR": "ov_cache",
+              "PERFORMANCE_HINT": "LATENCY", 
         }
-        self.pipe = ov_genai.VLMPipeline(model_path, device, **ov_config)
+
+        else:
+            ov_config = dict()
+        sc = ov_genai.SchedulerConfig()
+        sc.cache_size = 0                  # grow the KV cache as needed (num_kv_blocks stays 0)
+        sc.dynamic_split_fuse = True       # process the prompt in chunks
+        sc.max_num_batched_tokens = 512    # chunk size: smaller = less peak memory, maybe slower
+        sc.max_num_seqs = 1                # you run one document at a time 
+        sc.enable_prefix_caching = False   # avoids extra state checkpoints
+
+        self.pipe = ov_genai.VLMPipeline(model_path, device, scheduler_config=sc, **ov_config)
         logger.info(f"SinglePassPipeline initialized with model: {model_path}, device: {device}")
 
-    def extract(self, images, schema_prompt: str, max_new_tokens: int  = 1024):
+    def extract(self, images, schema_prompt: str, max_new_tokens: int  = 16384):
         tensors = [ov.Tensor(np.array(img)[None]) for img in images] # add batch dimension
         logger.info(f"Extracting from {len(tensors)} images")
         result = self.pipe.generate(schema_prompt,
