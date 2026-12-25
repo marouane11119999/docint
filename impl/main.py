@@ -59,9 +59,10 @@ def save_error(output_dir, doc_id, error):
 
 
 def document_worker(
-    send_conn, model_path, device, images, pipe, schema_prompt, max_new_tokens
+    send_conn, model_path, device, images, schema_prompt, max_new_tokens
 ):
     try:
+        pipe = SinglePassPipeline(model_path, device)
         prediction, metrics = pipe.extract(
             images=images,
             schema_prompt=schema_prompt,
@@ -77,7 +78,7 @@ def document_worker(
         send_conn.close()
 
 
-def run_with_timeout(args, images, schema_prompt, pipe):
+def run_with_timeout(args, images, schema_prompt):
     context = mp.get_context("spawn")
     receive_conn, send_conn = context.Pipe(duplex=False)
 
@@ -88,7 +89,6 @@ def run_with_timeout(args, images, schema_prompt, pipe):
             args.model_path,
             args.device,
             images,
-            pipe,
             schema_prompt,
             args.max_new_tokens,
         ),
@@ -187,7 +187,7 @@ def main():
                     domains=domains,
                     start_tag=doc["id"],
                 ):
-                    response = run_with_timeout(args, images, schema_prompt, pipe)
+                    response = run_with_timeout(args, images, schema_prompt)
 
                 if response[0] == "timeout":
                     logger.warning("Timeout: %s", doc["id"])
