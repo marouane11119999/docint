@@ -1,6 +1,5 @@
 import argparse
 import logging
-import multiprocessing as mp
 import time
 import csv
 
@@ -58,68 +57,6 @@ def save_error(output_dir, doc_id, error):
         writer.writerow({"document_id": doc_id, "error": error})
 
 
-def document_worker(
-    send_conn, model_path, device, images, schema_prompt, max_new_tokens
-):
-    try:
-        pipe = SinglePassPipeline(model_path, device)
-        prediction, metrics = pipe.extract(
-            images=images,
-            schema_prompt=schema_prompt,
-            max_new_tokens=max_new_tokens,
-        )
-
-        send_conn.send(("ok", prediction, metrics))
-
-    except Exception as exc:
-        send_conn.send(("error", str(exc)))
-
-    finally:
-        send_conn.close()
-
-
-def run_with_timeout(args, images, schema_prompt):
-    context = mp.get_context("spawn")
-    receive_conn, send_conn = context.Pipe(duplex=False)
-
-    process = context.Process(
-        target=document_worker,
-        args=(
-            send_conn,
-            args.model_path,
-            args.device,
-            images,
-            schema_prompt,
-            args.max_new_tokens,
-        ),
-    )
-
-    try:
-        process.start()
-        send_conn.close()
-
-        process.join(args.generation_timeout_seconds)
-
-        if process.is_alive():
-            process.terminate()
-            process.join()
-            return ("timeout",)
-
-        if receive_conn.poll():
-            return receive_conn.recv()
-
-        return ("error", f"Worker exited with code {process.exitcode}")
-
-    finally:
-        if process.is_alive():
-            process.terminate()
-            process.join()
-
-        receive_conn.close()
-        send_conn.close()
-        process.close()
-
-
 def main():
     start = time.time()
 
@@ -169,6 +106,7 @@ def main():
                 images=warmup_images,
                 schema_prompt=dummy_prompt,
                 max_new_tokens=16,
+                timeout_seconds=args.generation_timeout_seconds,
             )
 
         print(f"Warmup done ({args.warmup} run(s))")
@@ -187,26 +125,22 @@ def main():
                     domains=domains,
                     start_tag=doc["id"],
                 ):
-                    response = run_with_timeout(args, images, schema_prompt)
-
-                if response[0] == "timeout":
-                    logger.warning("Timeout: %s", doc["id"])
-                    save_error(output_dir, doc["id"], "Generation timeout")
-                    continue
-
-                if response[0] == "error":
-                    logger.error("Failed: %s: %s", doc["id"], response[1])
-                    save_error(output_dir, doc["id"], response[1])
-                    continue
-
-                _, prediction, metrics = response
+                    prediction, metrics = pipe.extract(
+                        images=images,
+                        schema_prompt=schema_prompt,
+                        max_new_tokens=args.max_new_tokens,
+                        timeout_seconds=args.generation_timeout_seconds,
+                    )
 
                 save_prediction(output_dir, doc["id"], prediction)
 
                 if args.metrics:
                     save_metrics(output_dir, doc["id"], metrics)
 
-                logger.info("Completed: %s", doc["id"])
+            except TimeoutError:
+                logger.warning("Generation timeout: %s", doc["id"])
+                save_error(output_dir, doc["id"], "Generation timeout")
+                continue
 
             except Exception as exc:
                 logger.exception("Failed document %s", doc["id"])

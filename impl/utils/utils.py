@@ -1,17 +1,14 @@
-import fitz
+import pymupdf
 import json
-import io
 from datasets import load_dataset
 from pathlib import Path
-from PIL import Image
 
 
 def pdf_to_images(pdf_path, target_longest_image_dim=1024):
     images = []
 
-    with fitz.open(pdf_path) as doc:
+    with pymupdf.open(pdf_path) as doc:
         for page in doc:
-
             # Get PDF page dimensions in points
             width = page.rect.width
             height = page.rect.height
@@ -22,9 +19,9 @@ def pdf_to_images(pdf_path, target_longest_image_dim=1024):
 
             # Render page at the calculated scale
             pix = page.get_pixmap(
-                matrix=fitz.Matrix(scale, scale),
-                colorspace=fitz.csRGB,
-                alpha=False
+                matrix=pymupdf.Matrix(scale, scale),
+                colorspace=pymupdf.csRGB,
+                alpha=False,
             )
 
             # Convert to PIL image
@@ -34,29 +31,34 @@ def pdf_to_images(pdf_path, target_longest_image_dim=1024):
 
     return images
 
+
 def load_split(split: str, limit: int, data_root: str = "./data"):
     ds = load_dataset("llamaindex/ExtractBench", split=split)
     if limit:
         ds = ds.select(range(min(limit, len(ds))))
     if len(ds) == 0:
-        raise ValueError(f"Split '{split}' is empty. Check the limit or the split name.")
-    
+        raise ValueError(
+            f"Split '{split}' is empty. Check the limit or the split name."
+        )
+
     items = []
     for ex in ds:
-        pdf_path = Path("../ExtractBench/data")/  f"{ex['id']}.pdf"
+        pdf_path = Path("../ExtractBench/data") / f"{ex['id']}.pdf"
         if not pdf_path.exists():
             raise FileNotFoundError(
-                f"PDF not found: {pdf_path}. "
-                f"Run `uv run extract-bench download` first."
+                f"PDF not found: {pdf_path}. Run `uv run extract-bench download` first."
             )
-    
-        items.append({
-            "id": ex['id'],
-            "pdf_path": str(object=pdf_path),
-            "schema": json.loads(ex["data_schema"]),
-            "expected": json.loads(ex["expected_output"]),
-        })
+
+        items.append(
+            {
+                "id": ex["id"],
+                "pdf_path": str(object=pdf_path),
+                "schema": json.loads(ex["data_schema"]),
+                "expected": json.loads(ex["expected_output"]),
+            }
+        )
     return items
+
 
 def build_prompt(schema: dict) -> str:
     system_prompt = """
@@ -82,12 +84,9 @@ def build_prompt(schema: dict) -> str:
         {schema_json}
         """
 
-    return (
-        system_prompt.strip()
-        + "\n\n"
-        + user_prompt.strip()
-    )
-    
+    return system_prompt.strip() + "\n\n" + user_prompt.strip()
+
+
 def _safe_filename(doc_id: str) -> str:
     """Flatten an ID such as ``short/00581-2011-p0050`` into a file name."""
     return str(doc_id).replace("/", "__").replace("\\", "__")
@@ -106,18 +105,12 @@ def _write_json(path: Path, payload: dict) -> Path:
 def save_prediction(output_dir: Path, doc_id: str, pred) -> Path:
     """Save one raw prediction to ``<output_dir>/predictions/<doc_id>.json``."""
     path = (
-        Path(output_dir).expanduser()
-        / "predictions"
-        / f"{_safe_filename(doc_id)}.json"
+        Path(output_dir).expanduser() / "predictions" / f"{_safe_filename(doc_id)}.json"
     )
     return _write_json(path, {"id": doc_id, "prediction": pred})
 
 
 def save_metrics(output_dir: Path, doc_id: str, metrics: dict) -> Path:
     """Save per-document performance metrics to ``<output_dir>/metrics/<doc_id>.json``."""
-    path = (
-        Path(output_dir).expanduser()
-        / "metrics"
-        / f"{_safe_filename(doc_id)}.json"
-    )
+    path = Path(output_dir).expanduser() / "metrics" / f"{_safe_filename(doc_id)}.json"
     return _write_json(path, {"id": doc_id, **metrics})
