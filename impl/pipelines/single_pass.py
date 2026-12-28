@@ -2,30 +2,9 @@ import openvino as ov
 import openvino_genai as ov_genai
 import numpy as np
 import logging
-import time
 
 
 logger = logging.getLogger(__name__)
-
-
-class GenerationTimeoutStreamer:
-    def __init__(self, timeout_seconds: float):
-        self.deadline = time.monotonic() + timeout_seconds
-        self.timed_out = False
-
-    def __call__(self, subword: str) -> bool:
-        """
-        Called by OpenVINO whenever a new output token is generated.
-
-        Returns:
-            False: Continue generation.
-            True: Stop generation.
-        """
-        if time.monotonic() >= self.deadline:
-            self.timed_out = True
-            return True
-
-        return False
 
 
 class SinglePassPipeline:
@@ -60,23 +39,17 @@ class SinglePassPipeline:
         images,
         schema_prompt: str,
         max_new_tokens: int = 16384,
-        timeout_seconds: int = 600,
     ):
         tensors = [
             ov.Tensor(np.array(img)[None]) for img in images
         ]  # add batch dimension
         logger.info(f"Extracting from {len(tensors)} images")
 
-        streamer = GenerationTimeoutStreamer(timeout_seconds)
-
         result = self.pipe.generate(
             schema_prompt,
             images=tensors,
             max_new_tokens=max_new_tokens,
-            streamer=streamer,
         )
-        if streamer.timed_out:
-            raise TimeoutError(f"Generation exceeded {timeout_seconds} seconds")
         logger.info("Extraction complete.")
         m = result.perf_metrics
         metrics = {

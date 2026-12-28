@@ -2,6 +2,7 @@ import argparse
 import logging
 import time
 import csv
+import multiprocessing as mp
 
 from pathlib import Path
 
@@ -57,6 +58,130 @@ def save_error(output_dir, doc_id, error):
         writer.writerow({"document_id": doc_id, "error": error})
 
 
+def worker_main(conn, model_path, device):
+    try:
+        pipe = SinglePassPipeline(model_path, device)
+    except Exception as exc:
+        try:
+            conn.send(("startup_error", str(exc)))
+        finally:
+            conn.close()
+        return
+
+    try:
+        conn.send(("ready", None))
+        while True:
+            request = conn.recv()
+
+            if request is None:
+                break
+
+            document_id = request["doc_id"]
+            try:
+                prediction, metrics = pipe.extract(
+                    images=request["images"],
+                    schema_prompt=request["schema_prompt"],
+                    max_new_tokens=request["max_new_tokens"],
+                )
+                conn.send(("result", document_id, prediction, metrics))
+            except Exception as exc:
+                conn.send(("extraction_error", document_id, str(exc)))
+    except EOFError:
+        pass
+    finally:
+        conn.close()
+
+
+class WorkerProcessError(RuntimeError):
+    pass
+
+
+def stop_worker(process, conn, graceful=True):
+    if graceful and process.is_alive():
+        try:
+            conn.send(None)
+        except (BrokenPipeError, EOFError, OSError):
+            pass
+
+        process.join(timeout=5)
+
+    if process.is_alive():
+        process.terminate()
+        process.join(timeout=5)
+
+    if process.is_alive():
+        process.kill()
+        process.join()
+
+    conn.close()
+
+
+def start_worker(ctx, model_path, device):
+    parent_conn, worker_conn = ctx.Pipe()
+    process = ctx.Process(
+        target=worker_main,
+        args=(worker_conn, model_path, device),
+    )
+    process.start()
+    worker_conn.close()
+
+    try:
+        startup_response = parent_conn.recv()
+    except EOFError as exc:
+        process.join()
+        parent_conn.close()
+        raise WorkerProcessError("Worker exited during startup") from exc
+
+    if startup_response[0] == "startup_error":
+        process.join()
+        parent_conn.close()
+        raise RuntimeError(f"Worker startup failed: {startup_response[1]}")
+
+    if startup_response[0] != "ready":
+        stop_worker(process, parent_conn, graceful=False)
+        raise WorkerProcessError(
+            f"Unexpected worker startup response: {startup_response!r}"
+        )
+
+    return process, parent_conn
+
+
+def run_worker_request(process, conn, request, timeout_seconds):
+    try:
+        conn.send(request)
+    except (BrokenPipeError, EOFError, OSError) as exc:
+        raise WorkerProcessError("Could not send request to worker") from exc
+
+    if not conn.poll(timeout_seconds):
+        if not process.is_alive():
+            raise WorkerProcessError("Worker exited before responding")
+        raise TimeoutError(
+            f"Extraction exceeded {timeout_seconds} seconds"
+        )
+
+    try:
+        response = conn.recv()
+    except EOFError as exc:
+        raise WorkerProcessError("Worker exited before responding") from exc
+
+    if not isinstance(response, tuple) or len(response) < 2:
+        raise WorkerProcessError(f"Invalid worker response: {response!r}")
+
+    status, document_id = response[:2]
+    if document_id != request["doc_id"]:
+        raise WorkerProcessError(
+            f"Worker returned a response for unexpected document {document_id}"
+        )
+
+    if status == "result" and len(response) == 4:
+        return response[2], response[3]
+
+    if status == "extraction_error" and len(response) == 3:
+        raise RuntimeError(response[2])
+
+    raise WorkerProcessError(f"Unexpected worker response: {response!r}")
+
+
 def main():
     start = time.time()
 
@@ -93,43 +218,69 @@ def main():
         RaplUncoreDomain(0),
     ]
 
-    # Load model once
-    pipe = SinglePassPipeline(args.model_path, args.device)
+    ctx = mp.get_context("spawn")
+    worker_process = None
+    worker_conn = None
 
-    # Warmup
-    if args.warmup > 0 and docs:
-        dummy_prompt = "Return an empty JSON object: {}"
-        warmup_images = pdf_to_images(docs[0]["pdf_path"])
-
-        for _ in range(args.warmup):
-            pipe.extract(
-                images=warmup_images,
-                schema_prompt=dummy_prompt,
-                max_new_tokens=16,
-                timeout_seconds=args.generation_timeout_seconds,
-            )
-
-        print(f"Warmup done ({args.warmup} run(s))")
-
-    # Process documents sequentially
     try:
+        worker_process, worker_conn = start_worker(
+            ctx, args.model_path, args.device
+        )
+
+        if args.warmup > 0 and docs:
+            dummy_prompt = "Return an empty JSON object: {}"
+            warmup_images = pdf_to_images(docs[0]["pdf_path"])
+            warmup_completed = True
+
+            for warmup_index in range(args.warmup):
+                warmup_request = {
+                    "doc_id": f"__warmup__{warmup_index}",
+                    "images": warmup_images,
+                    "schema_prompt": dummy_prompt,
+                    "max_new_tokens": 16,
+                }
+                try:
+                    run_worker_request(
+                        worker_process,
+                        worker_conn,
+                        warmup_request,
+                        args.generation_timeout_seconds,
+                    )
+                except TimeoutError:
+                    logger.warning("Warmup timed out; restarting worker")
+                    stop_worker(worker_process, worker_conn, graceful=False)
+                    worker_process, worker_conn = start_worker(
+                        ctx, args.model_path, args.device
+                    )
+                    warmup_completed = False
+                    break
+
+            if warmup_completed:
+                print(f"Warmup done ({args.warmup} run(s))")
+
         for index, doc in enumerate(docs, start=1):
             logger.info("Starting document %d/%d: %s", index, len(docs), doc["id"])
 
             try:
                 images = pdf_to_images(doc["pdf_path"])
                 schema_prompt = build_prompt(doc["schema"])
+                request = {
+                    "doc_id": doc["id"],
+                    "images": images,
+                    "schema_prompt": schema_prompt,
+                    "max_new_tokens": args.max_new_tokens,
+                }
 
                 with EnergyContext(
                     handler=energy_csv,
                     domains=domains,
                     start_tag=doc["id"],
                 ):
-                    prediction, metrics = pipe.extract(
-                        images=images,
-                        schema_prompt=schema_prompt,
-                        max_new_tokens=args.max_new_tokens,
-                        timeout_seconds=args.generation_timeout_seconds,
+                    prediction, metrics = run_worker_request(
+                        worker_process,
+                        worker_conn,
+                        request,
+                        args.generation_timeout_seconds,
                     )
 
                 save_prediction(output_dir, doc["id"], prediction)
@@ -139,29 +290,33 @@ def main():
 
             except TimeoutError:
                 logger.warning("Generation timeout: %s", doc["id"])
+                stop_worker(worker_process, worker_conn, graceful=False)
+                worker_process, worker_conn = start_worker(
+                    ctx, args.model_path, args.device
+                )
                 save_error(output_dir, doc["id"], "Generation timeout")
-                continue
+
+            except WorkerProcessError as exc:
+                logger.exception("Worker failed for document %s", doc["id"])
+                stop_worker(worker_process, worker_conn, graceful=False)
+                worker_process, worker_conn = start_worker(
+                    ctx, args.model_path, args.device
+                )
+                save_error(output_dir, doc["id"], str(exc))
 
             except Exception as exc:
                 logger.exception("Failed document %s", doc["id"])
                 save_error(output_dir, doc["id"], str(exc))
-                continue
 
     finally:
-        energy_csv.save_data()
+        try:
+            if worker_process is not None and worker_conn is not None:
+                stop_worker(worker_process, worker_conn)
+        finally:
+            energy_csv.save_data()
 
     logger.info("Total time: %.2f seconds", time.time() - start)
 
 
 if __name__ == "__main__":
     main()
-
-# this main should take from me a
-# category: single vs modular
-# model_path: model_path
-# schema-path: schema that should be used
-# device: CPU or GPU
-# split: which documents to use from extractbench : S,M,L
-# max_new_tokens
-# limit: how much data to use
-# output_dir: results placement
