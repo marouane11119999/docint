@@ -264,6 +264,10 @@ def main():
             try:
                 images = pdf_to_images(doc["pdf_path"])
                 schema_prompt = build_prompt(doc["schema"])
+                logger.info(
+                    "Document %s: pages=%d prompt_chars=%d",
+                    doc["id"], len(images), len(schema_prompt),
+                )
                 request = {
                     "doc_id": doc["id"],
                     "images": images,
@@ -287,7 +291,10 @@ def main():
 
                 if args.metrics:
                     save_metrics(output_dir, doc["id"], metrics)
-
+                logger.info(
+                    "Document %s completed: pages=%d prompt_chars=%d",
+                    doc["id"], len(images), len(schema_prompt),
+                )
             except TimeoutError:
                 logger.warning("Generation timeout: %s", doc["id"])
                 stop_worker(worker_process, worker_conn, graceful=False)
