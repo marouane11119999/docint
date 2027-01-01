@@ -21,10 +21,8 @@ class SinglePassPipeline:
         sc = ov_genai.SchedulerConfig()
         sc.cache_size = 0  # grow the KV cache as needed (num_kv_blocks stays 0)
         sc.dynamic_split_fuse = True  # process the prompt in chunks
-        sc.max_num_batched_tokens = (
-            512  # chunk size: smaller = less peak memory, maybe slower
-        )
-        sc.max_num_seqs = 1  # you run one document at a time
+        sc.max_num_batched_tokens = 512
+        sc.max_num_seqs = 1
         sc.enable_prefix_caching = False  # avoids extra state checkpoints
 
         self.pipe = ov_genai.VLMPipeline(
