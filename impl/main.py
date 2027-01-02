@@ -14,6 +14,7 @@ from .utils.utils import (
     save_metrics,
 )
 from .pipelines.single_pass import SinglePassPipeline
+from .pipelines.ocr_llm import OCRLLMPipeline
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,15 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--category", choices=["single_pass", "ocr_llm"], required=True)
     p.add_argument("--model-path", required=True)
+    p.add_argument(
+        "--ocr-model",
+        choices=["minicpmocr", "glmocr"],
+        help="OCR backend used by the ocr_llm pipeline",
+    )
+    p.add_argument(
+        "--ocr-model-path",
+        help="Path to the OpenVINO-exported OCR model used by ocr_llm",
+    )
     p.add_argument("--device", default="GPU", choices=["CPU", "GPU", "NPU"])
     p.add_argument("--split", default="short", choices=["short", "medium", "long"])
     p.add_argument("--max-new-tokens", type=int, default=16384)
@@ -37,6 +47,11 @@ def parse_args():
     )
     p.add_argument("--output-dir", required=True)
     p.add_argument(
+        "--save-markdown",
+        action="store_true",
+        help="Save OCR markdown files in the OCR cache directory",
+    )
+    p.add_argument(
         "--metrics", action="store_true", help="Save per-document performance metrics"
     )
     p.add_argument(
@@ -44,7 +59,13 @@ def parse_args():
         default="thesis/ExtractBench/data/",
         help="Directory containing the ExtractBench PDFs",
     )
-    return p.parse_args()
+    args = p.parse_args()
+    if args.category == "ocr_llm":
+        if not args.ocr_model:
+            p.error("--ocr-model is required when --category=ocr_llm")
+        if not args.ocr_model_path:
+            p.error("--ocr-model-path is required when --category=ocr_llm")
+    return args
 
 
 def save_error(output_dir, doc_id, error):
@@ -58,9 +79,26 @@ def save_error(output_dir, doc_id, error):
         writer.writerow({"document_id": doc_id, "error": error})
 
 
-def worker_main(conn, model_path, device):
+def worker_main(
+    conn,
+    model_path,
+    device,
+    category,
+    ocr_model=None,
+    ocr_model_path=None,
+):
     try:
-        pipe = SinglePassPipeline(model_path, device)
+        if category == "single_pass":
+            pipe = SinglePassPipeline(model_path, device)
+        elif category == "ocr_llm":
+            pipe = OCRLLMPipeline(
+                ocr_model=ocr_model,
+                ocr_model_path=ocr_model_path,
+                llm_model_path=model_path,
+                device=device,
+            )
+        else:
+            raise ValueError(f"Unsupported pipeline category: {category}")
     except Exception as exc:
         try:
             conn.send(("startup_error", str(exc)))
@@ -78,11 +116,18 @@ def worker_main(conn, model_path, device):
 
             document_id = request["doc_id"]
             try:
-                prediction, metrics = pipe.extract(
-                    images=request["images"],
-                    schema_prompt=request["schema_prompt"],
-                    max_new_tokens=request["max_new_tokens"],
-                )
+                extraction_args = {
+                    "images": request["images"],
+                    "schema_prompt": request["schema_prompt"],
+                    "max_new_tokens": request["max_new_tokens"],
+                }
+                if category == "ocr_llm":
+                    extraction_args["doc_id"] = document_id
+                    extraction_args["save_markdown"] = request.get(
+                        "save_markdown",
+                        False,
+                    )
+                prediction, metrics = pipe.extract(**extraction_args)
                 conn.send(("result", document_id, prediction, metrics))
             except Exception as exc:
                 conn.send(("extraction_error", document_id, str(exc)))
@@ -116,11 +161,25 @@ def stop_worker(process, conn, graceful=True):
     conn.close()
 
 
-def start_worker(ctx, model_path, device):
+def start_worker(
+    ctx,
+    model_path,
+    device,
+    category,
+    ocr_model=None,
+    ocr_model_path=None,
+):
     parent_conn, worker_conn = ctx.Pipe()
     process = ctx.Process(
         target=worker_main,
-        args=(worker_conn, model_path, device),
+        args=(
+            worker_conn,
+            model_path,
+            device,
+            category,
+            ocr_model,
+            ocr_model_path,
+        ),
     )
     process.start()
     worker_conn.close()
@@ -198,9 +257,6 @@ def main():
         data_root=args.data_root,
     )
 
-    if args.category != "single_pass":
-        raise NotImplementedError("The ocr_llm pipeline is not implemented yet.")
-
     from pyJoules.device.rapl_device import (
         RaplPackageDomain,
         RaplUncoreDomain,
@@ -224,7 +280,12 @@ def main():
 
     try:
         worker_process, worker_conn = start_worker(
-            ctx, args.model_path, args.device
+            ctx,
+            args.model_path,
+            args.device,
+            args.category,
+            args.ocr_model,
+            args.ocr_model_path,
         )
 
         if args.warmup > 0 and docs:
@@ -250,7 +311,12 @@ def main():
                     logger.warning("Warmup timed out; restarting worker")
                     stop_worker(worker_process, worker_conn, graceful=False)
                     worker_process, worker_conn = start_worker(
-                        ctx, args.model_path, args.device
+                        ctx,
+                        args.model_path,
+                        args.device,
+                        args.category,
+                        args.ocr_model,
+                        args.ocr_model_path,
                     )
                     warmup_completed = False
                     break
@@ -273,6 +339,7 @@ def main():
                     "images": images,
                     "schema_prompt": schema_prompt,
                     "max_new_tokens": args.max_new_tokens,
+                    "save_markdown": args.save_markdown,
                 }
 
                 with EnergyContext(
@@ -299,7 +366,12 @@ def main():
                 logger.warning("Generation timeout: %s", doc["id"])
                 stop_worker(worker_process, worker_conn, graceful=False)
                 worker_process, worker_conn = start_worker(
-                    ctx, args.model_path, args.device
+                    ctx,
+                    args.model_path,
+                    args.device,
+                    args.category,
+                    args.ocr_model,
+                    args.ocr_model_path,
                 )
                 save_error(output_dir, doc["id"], "Generation timeout")
 
@@ -307,7 +379,12 @@ def main():
                 logger.exception("Worker failed for document %s", doc["id"])
                 stop_worker(worker_process, worker_conn, graceful=False)
                 worker_process, worker_conn = start_worker(
-                    ctx, args.model_path, args.device
+                    ctx,
+                    args.model_path,
+                    args.device,
+                    args.category,
+                    args.ocr_model,
+                    args.ocr_model_path,
                 )
                 save_error(output_dir, doc["id"], str(exc))
 

@@ -10,9 +10,15 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Run OCR on a PDF file.")
     parser.add_argument("path", type=Path, help="Path to the PDF file")
     parser.add_argument("--device", default="GPU", choices=["CPU", "GPU", "NPU"])
-    parser.add_argument("--layout-model-path", default=None)
-    parser.add_argument("--vlm-model-path", default=None)
+    parser.add_argument(
+        "--model",
+        choices=["minicpmocr", "glmocr"],
+        required=True,
+        help="OCR backend to run",
+    )
+    parser.add_argument("--model-path", required=True)
     parser.add_argument("--cache-dir", default="cache_md")
+    parser.add_argument("--save-markdown", action="store_true")
     return parser.parse_args()
 
 
@@ -28,12 +34,16 @@ def main():
 
     images = pdf_to_images(args.path)
     ocr = OCRPass(
+        model=args.model,
+        model_path=args.model_path,
         device=args.device,
-        layout_model_path=args.layout_model_path,
-        vlm_model_path=args.vlm_model_path,
         cache_dir=args.cache_dir,
     )
-    markdown = ocr.extract_markdown(images, doc_id=args.path.stem)
+    markdown = ocr.extract_markdown(
+        images,
+        doc_id=args.path.stem,
+        save_markdown=args.save_markdown,
+    )
     print(markdown)
 
 
